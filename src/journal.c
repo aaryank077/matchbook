@@ -1,23 +1,29 @@
 #include "journal.h"
 
 #include <errno.h>
+#include <pthread.h>
 #include <string.h>
 #include <unistd.h>
 
+#include "le.h"
+
 /* CRC-32 (IEEE 802.3, reflected polynomial 0xEDB88320), table built on first use. */
-uint32_t crc32(const void *data, size_t len) {
-    static uint32_t table[256];
-    static int ready = 0;
-    if (!ready) {
-        for (uint32_t i = 0; i < 256; i++) {
-            uint32_t c = i;
-            for (int k = 0; k < 8; k++) {
-                c = (c & 1) ? 0xEDB88320u ^ (c >> 1) : c >> 1;
-            }
-            table[i] = c;
+static uint32_t table[256];
+static pthread_once_t table_once = PTHREAD_ONCE_INIT;
+
+static void build_table(void) {
+    for (uint32_t i = 0; i < 256; i++) {
+        uint32_t c = i;
+        for (int k = 0; k < 8; k++) {
+            c = (c & 1) ? 0xEDB88320u ^ (c >> 1) : c >> 1;
         }
-        ready = 1;
+        table[i] = c;
     }
+}
+
+uint32_t crc32(const void *data, size_t len) {
+    /* pthread_once, not a flag: replay threads can write snapshots concurrently. */
+    pthread_once(&table_once, build_table);
     const unsigned char *p = data;
     uint32_t c = 0xFFFFFFFFu;
     for (size_t i = 0; i < len; i++) {
@@ -26,23 +32,6 @@ uint32_t crc32(const void *data, size_t len) {
     return c ^ 0xFFFFFFFFu;
 }
 
-/* Little-endian, explicit layout so the file format does not depend on struct padding. */
-static void put_u32(unsigned char *p, uint32_t v) {
-    for (int i = 0; i < 4; i++) p[i] = (unsigned char) (v >> (8 * i));
-}
-static void put_u64(unsigned char *p, uint64_t v) {
-    for (int i = 0; i < 8; i++) p[i] = (unsigned char) (v >> (8 * i));
-}
-static uint32_t get_u32(const unsigned char *p) {
-    uint32_t v = 0;
-    for (int i = 0; i < 4; i++) v |= (uint32_t) p[i] << (8 * i);
-    return v;
-}
-static uint64_t get_u64(const unsigned char *p) {
-    uint64_t v = 0;
-    for (int i = 0; i < 8; i++) v |= (uint64_t) p[i] << (8 * i);
-    return v;
-}
 
 /*
  * Layout (32 bytes):

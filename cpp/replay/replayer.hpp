@@ -21,11 +21,18 @@
 //
 // Everything in Violations should be zero on correct data and a correct
 // replayer; the tool exits nonzero otherwise.
+//
+// Threading: on_event runs everything on the calling thread. For the
+// multi-threaded pipeline (parallel.hpp), apply() is called by the worker
+// that owns the book, under the book's mutex, and top-of-book rows are
+// buffered per book with their message number so they can be merged back
+// into feed order afterwards.
 #pragma once
 
 #include <cstdint>
 #include <cstdio>
 #include <memory>
+#include <mutex>
 #include <stdexcept>
 #include <string>
 #include <unordered_map>
@@ -71,9 +78,21 @@ struct TopOfBook {
 
 class Replayer {
 public:
+    struct TobRow {
+        uint64_t seq, timestamp;
+        TopOfBook top;
+    };
+
     struct Book {
         std::string symbol;
+        uint16_t locate = 0;
         mb_book* book = nullptr;
+        // Held by whoever applies an event to this book or reads it from
+        // another thread. Several books are only ever locked in ascending
+        // locate order (parallel.hpp lock_books), so two threads that each
+        // need a set of books can't deadlock.
+        std::mutex mu;
+        std::vector<TobRow> tob_rows;  // buffered mode only
         Counts counts;
         Violations violations;
         TopOfBook last_top;
@@ -97,6 +116,27 @@ public:
     // book's top changes; tools/itch_book_reference.py writes the same format.
     void write_top_of_book(FILE* f) { tob_ = f; }
 
+    // Buffer top-of-book rows per book instead of writing them (for workers).
+    void buffer_top_of_book(bool on) { buffer_tob_ = on; }
+
+    // Writes buffered rows in feed order, merging the books' row lists by message number.
+    void flush_buffered_top_of_book(FILE* f) const {
+        std::vector<std::pair<const Book*, size_t>> cursors;
+        for (const auto& b : by_locate_)
+            if (b && !b->tob_rows.empty()) cursors.emplace_back(b.get(), 0);
+        for (;;) {
+            std::pair<const Book*, size_t>* best = nullptr;
+            for (auto& c : cursors)
+                if (c.second < c.first->tob_rows.size() &&
+                    (best == nullptr || c.first->tob_rows[c.second].seq < best->first->tob_rows[best->second].seq))
+                    best = &c;
+            if (best == nullptr) return;
+            const TobRow& r = best->first->tob_rows[best->second++];
+            write_row(f, *best->first, r.timestamp, r.top);
+        }
+    }
+
+    Book* book_for(uint16_t locate) const { return by_locate_[locate].get(); }
     const std::vector<std::unique_ptr<Book>>& books() const { return by_locate_; }
 
     // ---- itch handler interface ----
@@ -106,6 +146,7 @@ public:
         if (!cfg_.symbols.count(sym) || by_locate_[d.locate]) return;
         auto b = std::make_unique<Book>();
         b->symbol = sym;
+        b->locate = d.locate;
         b->book = mb_book_create(cfg_.max_price_cents, cfg_.max_orders, &Replayer::on_trade, b.get());
         if (b->book == nullptr) throw std::runtime_error("mb_book_create failed for " + sym);
         by_locate_[d.locate] = std::move(b);
@@ -116,6 +157,12 @@ public:
     void on_event(const itch::Event& e) {
         Book* b = by_locate_[e.locate].get();
         if (b == nullptr) return;
+        apply(*b, e, seq_++);
+    }
+
+    // Applies one event to its book. `seq` orders buffered top-of-book rows.
+    void apply(Book& book, const itch::Event& e, uint64_t seq) {
+        Book* b = &book;
         b->counts.events++;
         switch (e.type) {
             case itch::EventType::Add:
@@ -156,7 +203,7 @@ public:
         }
         const uint64_t resting = mb_order_count(b->book) + b->outside.size();
         if (resting > b->counts.peak_resting) b->counts.peak_resting = resting;
-        if (tob_ != nullptr) emit_top(*b, e.timestamp);
+        if (tob_ != nullptr || buffer_tob_) emit_top(*b, e.timestamp, seq);
     }
 
     static TopOfBook top(const mb_book* book) {
@@ -231,18 +278,24 @@ private:
         if (b.outside.erase(ref) == 0) b.violations.unknown_ref++;
     }
 
-    void emit_top(Book& b, uint64_t ts) {
+    void emit_top(Book& b, uint64_t ts, uint64_t seq) {
         const TopOfBook t = top(b.book);
         if (t == b.last_top) return;
         b.last_top = t;
-        std::fprintf(tob_, "%llu,%s,%lld,%llu,%lld,%llu\n", (unsigned long long) ts, b.symbol.c_str(),
-                     (long long) t.bid, (unsigned long long) t.bid_qty, (long long) t.ask,
-                     (unsigned long long) t.ask_qty);
+        if (buffer_tob_) b.tob_rows.push_back({seq, ts, t});
+        else write_row(tob_, b, ts, t);
+    }
+
+    static void write_row(FILE* f, const Book& b, uint64_t ts, const TopOfBook& t) {
+        std::fprintf(f, "%llu,%s,%lld,%llu,%lld,%llu\n", (unsigned long long) ts, b.symbol.c_str(), (long long) t.bid,
+                     (unsigned long long) t.bid_qty, (long long) t.ask, (unsigned long long) t.ask_qty);
     }
 
     Config cfg_;
     std::vector<std::unique_ptr<Book>> by_locate_;
     FILE* tob_ = nullptr;
+    bool buffer_tob_ = false;
+    uint64_t seq_ = 0;
 };
 
 }  // namespace replay

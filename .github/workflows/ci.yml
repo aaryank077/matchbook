@@ -26,8 +26,13 @@ jobs:
         run: make test
       - name: ITCH decoder tests (sanitizers)
         run: make itch-test
-      - name: Rebuild real NASDAQ books vs. Python reference (sanitizers)
+      - name: Rebuild real NASDAQ books vs. Python reference, 1 and 2 worker threads (sanitizers)
         run: make itch-replay-test
+      - name: Multi-threaded replay tests (sanitizers)
+        run: make replay-test
+      - name: Multi-threaded replay tests under ThreadSanitizer
+        if: runner.os == 'Linux'
+        run: make tsan
       - name: Differential fuzzing vs. Python reference model
         run: make fuzz
       - name: Benchmark smoke run

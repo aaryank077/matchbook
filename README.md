@@ -30,6 +30,9 @@ orders ─► parse ─► journal (WAL + CRC-32) ─► match ─► trades
 | `src/idmap.c` | Open-addressing hash map with linear probing and backward-shift deletion | O(1) cancel by order id, with no tombstones piling up under heavy cancel traffic |
 | `src/book.c` | Price levels as a directly indexed array of integer ticks | Finding a level is one array access; prices never touch floating point |
 | `src/journal.c` | Write-ahead log of fixed 32-byte records, each ending in a CRC-32 | On restart, replays valid records and truncates a torn tail, then the book is exactly as it was |
+| `src/wal.c` | The journal split into fixed-size segments, compacted into book snapshots | Restart time and disk use depend on the book's size, not on how long the engine has run |
+| `src/ifile.c`, `src/snapshot.c` | Snapshots stored in an indexed, growable file (the Pintos project 4 inode) | Grows past 4 GB through indirect blocks; the length is committed only after the data |
+| `src/segcache.c` | Clock (second-chance) cache of journal blocks (the Pintos project 3 frame table's eviction) | Recovery and record-by-number lookups read through a small fixed cache |
 
 **Matching rules:** the best price fills first, and the oldest order at a price fills first. Trades
 happen at the resting (maker) order's price. A limit order's unfilled remainder rests in the book. A
@@ -46,6 +49,8 @@ make bench      # throughput and latency percentiles
 make analyze    # pandas latency report + chart (pip install -r analysis/requirements.txt)
 make itch-test  # C++ ITCH 5.0 decoder tests (brew install googletest / apt install libgtest-dev)
 make itch-replay-test  # rebuild two real NASDAQ books and diff against the Python model
+make replay-test  # multi-threaded replay tests (ring, gate, lock order, snapshots)
+make tsan         # the same under ThreadSanitizer (Linux; macOS sanitizer runtimes crash here)
 ```
 
 The CLI reads one order per line and writes trades and rejects:
@@ -59,19 +64,22 @@ BOOK 0 0 0 0       # order 1 (2 left) cancelled; book is empty
 
 Input: `L <id> <B|S> <price> <qty>`, `M <id> <B|S> <qty>`, `C <id>`, `X <id> <qty>` (reduce a resting order,
 keeping its place in line, like an exchange feed's execution or partial cancel), `P` (print top of book).
-Add `-j journal.bin` to make the book survive restarts.
+Add `-j journal.bin` to make the book survive restarts, or `-d wal/` for the segmented, compacting
+journal (`--segment-records`, `--snapshot-every`, `--cache-blocks`). With `-d`, `J <seq>` prints
+journal record number `seq` (`J 5 C 1`), or `J <seq> NONE` if it was compacted away.
 
 ## Correctness
 
-- **22 C unit tests** cover price-time priority, partial fills, reducing an order without losing priority, order lookup, trading at the maker's price, sweeping
-  multiple levels, every reject, pool exhaustion, and the journal (CRC-32 test vector, bit flips, torn tails).
+- **33 C unit tests** cover price-time priority, partial fills, reducing an order without losing priority, order lookup, trading at the maker's price, sweeping
+  multiple levels, every reject, pool exhaustion, the journal (CRC-32 test vector, bit flips, torn tails),
+  the indexed file, snapshots, the clock cache and WAL recovery (details below).
   They run under UBSan (and ASan on Linux).
 - **Differential fuzzing** (`tools/fuzz.py`): random order flow with a tiny price range and id space,
   so orders constantly collide, cross and get reused. The C engine's output must match the
   ~110-line Python reference model byte for byte. 300 runs, 0 mismatches.
 - **Crash-recovery fuzzing**: a quarter of fuzz runs write a journal, cut the file at a random byte
   (simulating a torn write), restart, and check that the engine behaves exactly as if only the
-  fully written records had arrived.
+  fully written records had arrived. Another quarter do the same with the segmented WAL (below).
 - **The fuzzer catches real bugs**: planting a one-character off-by-one in best-ask tracking made
   39 of 40 runs fail.
 - **A blind spot, fixed**: a market order could reuse a resting order's id and trade against itself.
@@ -182,8 +190,127 @@ Not covered: the Python diff ran on the first 1 GB of the day rather than the wh
 (the full day is checked only by the invariants above), and hidden orders, which never appear in
 ITCH, aren't modeled.
 
-Next: a lock-free single-producer/single-consumer ring buffer between a parsing thread and a book
-thread, and latency measured per message.
+### Parallel replay
+
+`itch_replay --threads N` parses on one thread and applies books on N workers
+(`cpp/replay/parallel.hpp`). Each stock belongs to one worker (`locate % N`), so a stock's events
+stay in feed order. The parser reaches each worker through a lock-free single-producer,
+single-consumer ring (`spsc_ring.hpp`). Its head and tail sit on separate cache lines, and each side
+keeps a cached copy of the other's index, so most pushes and pops touch no shared line.
+
+Workers also lock each book while applying an event, so other threads can read a book safely. Two
+rules from the Pintos projects (`concurrency.hpp`) handle the multi-book cases:
+
+- **Lock order (project 3, design doc B5).** Anything that needs several books locks them in
+  ascending locate order, so two such threads can't deadlock.
+- **Writer count with deny (project 4's `inode_deny_write`).** `snapshot_all()` can run on any
+  thread. It sets a deny flag that stops the parser publishing, then waits until every event
+  already published has been applied. Events still in a queue count as in flight, which is what
+  makes the cut exact. Every book is then saved at the same point in the feed
+  (`--snapshot-dir D --snapshot-every N`).
+
+  The hot path takes no mutex. The parser increments the in-flight count and then checks the flag,
+  while the snapshotter sets the flag and then reads the count. Both use `seq_cst`, so at least one
+  side always sees the other.
+
+**Measured** on the 1 GB slice with 12 busy symbols (2.29M of 31.6M messages are book events for
+them), on a 4-core i5 laptop:
+
+| | Time | M msgs/s |
+|---|---|---|
+| 1 thread | 1.89–1.94 s | 16.3–16.7 |
+| parser + 1 worker | 1.72–1.76 s | 17.9–18.3 |
+| parser + 2 workers | 1.75–1.77 s | 17.9–18.0 |
+| parser + 4 workers | 2.04–2.05 s | 15.5 |
+| parser + 2 workers, 3 consistent snapshots of all 12 books | 1.93 s | 16.3 |
+
+The parser is the bottleneck: it decodes all 31.6M messages, and only about 7% of them reach a
+book. Moving the books to another thread hides their cost (about 8% faster), but more workers have
+nothing to do. Four workers plus the parser oversubscribe this 4-core machine and run slower.
+Parallelism would pay off for an all-symbols replay, or with the parser split across threads.
+
+**Checks.** `make itch-replay-test` requires the two-worker run to write a top-of-book file
+identical to the single-threaded one (and so to the Python model). `make replay-test` and
+`make tsan` check that:
+
+- the ring delivers 2M values in order across threads;
+- a drain sees exactly the events published before it;
+- opposite lock requests don't deadlock;
+- 1, 2 and 3 workers rebuild order-for-order the same books as one thread;
+- 50 snapshots taken from another thread mid-feed, while a third thread reads top of book, each
+  equal the single-threaded book after exactly that many events.
+
+TSan passes 8 of 8 runs. If the drain stops waiting for in-flight events, TSan reports a data race.
+
+## Bounded recovery: snapshots and a segmented WAL
+
+The single-file journal replays every order since the first one on each restart, and the file
+grows forever. `-d dir` replaces it with a log in a directory (`include/wal.h`):
+
+- **Segments.** Records go into `seg-<first seq>.log` files of `--segment-records` records each, in
+  the same CRC'd format as the single-file journal.
+- **Compaction.** On every `--snapshot-every`th full segment, the book is saved as `snapshot.mbs`,
+  covering everything before the new segment, and then the old segments are deleted. The snapshot
+  is written first and replaces the old one atomically (temp file, `fsync`, `rename`, directory
+  `fsync`). A crash at any step loses nothing.
+- **Recovery.** Load the snapshot, delete segments it fully covers (left by a crash between the
+  snapshot and the deletes), and replay the rest. At the first torn record, truncate there and
+  drop anything after it. A missing segment is an error, not a silent gap.
+
+**Snapshots are stored in an indexed file** (`ifile.c`), the Pintos project 4 inode on top of a
+host file:
+
+- **Layout.** A 4 KB inode holds 1,015 direct pointers, one indirect and one doubly indirect
+  pointer, so a file can reach about 4.3 GB. Blocks are allocated as writes reach them, and holes
+  read back as zeros.
+- **Length after data.** `ifile_commit` fsyncs the data and pointer blocks before it writes the
+  inode with the new length.
+- **Stale pointers.** If the engine crashed after a pointer block reached disk but before its inode
+  did, a pointer can name a block the inode never allocated. Opening the file clears those, so a
+  later allocation can't end up shared by two pointers.
+- **Order and checks.** Orders are saved in price-time order and re-added in that order, which keeps
+  time priority. A CRC over the orders is checked before anything is loaded.
+
+**Reads go through a clock cache** (`segcache.c`), the eviction policy of the Pintos project 3
+frame table:
+
+- **Eviction.** Each frame holds a 4 KB block of a segment. A hit sets its accessed bit. On a miss,
+  the hand clears set bits and evicts the first block whose bit was already clear.
+- **No write-back.** Appends write through to cached copies, so nothing is ever dirty and eviction
+  never writes.
+- **`J <seq>`.** Fetches any retained record by number through the cache, the way a feed
+  retransmission request (SoupBinTCP/MoldUDP) replays a gap.
+
+**Measured** (2M orders, about 400k resting at the end, `--fsync-every 1024`, defaults of 65,536
+records per segment and a snapshot every 4 segments):
+
+| | On disk | Restart |
+|---|---|---|
+| Single-file journal | 61 MB | 0.77 s (replays all 2M orders) |
+| Segmented WAL | 6.8 MB (3 segments + snapshot) | 0.28 s (snapshot + 165k orders) |
+
+The WAL's restart cost tracks the size of the book, while the journal's tracks the total number of
+orders ever received. Running time was the same (3.2 s vs 3.8 s through the CLI, within noise).
+
+**Checks:**
+
+- **Unit tests:**
+  - the indexed file grows through all three pointer levels with holes, uncommitted growth is
+    invisible after a reopen, stale pointers are cleared, and a bad inode is rejected;
+  - snapshots keep time priority, catch a flipped bit, and refuse a book with a smaller price range;
+  - the clock gives a second chance in the right order;
+  - recovery works after a crash mid-compaction (a covered segment plus a half-written
+    `snapshot.mbs.tmp`), after a torn tail, and with a missing segment.
+- **WAL crash-recovery fuzzing.** Runs use tiny segments (1–300 records), frequent snapshots, a
+  cache of 1–8 blocks, and `J` requests mixed into the flow. Each run tears the newest segment at a
+  random byte and restarts. A ~20-line Python model of the segment rolls predicts which records
+  are still retained. 75 of the 300 fuzz runs; 0 failures on macOS and on Linux under ASan.
+- **The fuzzer catches planted bugs:**
+  - dropping the last order when loading a snapshot: 10 of 80 runs fail;
+  - compacting on the wrong segment: 15 of 80;
+  - skipping the top price level when walking the book: 4 of 80;
+  - not extending a cached block on write-through: caught, but only after `J` requests were biased
+    toward recent records. Uniform requests mostly hit compacted records and missed it.
 
 ## OS concepts used
 
@@ -193,11 +320,21 @@ thread, and latency measured per message.
 | Demand paging and page faults | Pre-faulting in `idmap.c`, measured above |
 | Journaling, transaction checksums, crash consistency | `journal.c`, crash-recovery fuzzing |
 | Durability vs. performance (`fsync`, group commit) | `--fsync-every`, measured above |
+| Indexed inode with direct, indirect and doubly indirect blocks; file growth; holes | `ifile.c` (Pintos project 4) |
+| Crash-consistent metadata ordering (data before length, atomic rename, directory `fsync`) | `ifile_commit`, `snapshot_save`, WAL compaction |
+| Clock / second-chance page replacement | `segcache.c` (Pintos project 3 frame table) |
+| Lock ordering for deadlock freedom | `BookLocks` (Pintos project 3, design doc B5) |
+| Writer count with deny-write, condition variables | `ApplyGate` (Pintos project 4 `inode_deny_write`) |
+| Lock-free SPSC queue, acquire/release ordering, cache-line padding | `spsc_ring.hpp` |
 
 ## Limitations and next steps
 
-- Single-threaded. Next: a separate network/parsing thread feeding the matcher through a
-  producer/consumer ring buffer.
+- The matching engine itself is single-threaded; only ITCH replay runs in parallel, and that is
+  parser-bound (above).
+- ITCH-replay snapshots save the engine's books but not the replayer's side table of
+  off-grid and above-cap orders, so they are consistency checks, not a restart point for replay.
+- The WAL's compaction runs on the matching thread, so a snapshot of a large book pauses matching
+  while it is written.
 - On macOS, `fsync` only reaches the drive's cache; true power-loss durability needs `fcntl(F_FULLFSYNC)`.
 - Finding the next best price after a level empties scans tick by tick (fast when the book is
   dense near the top, slow if it's sparse). A bitmap of non-empty levels would bound this.

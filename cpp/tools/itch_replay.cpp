@@ -4,6 +4,12 @@
 //   build/itch_replay --symbols QQQ,SPY,AAPL data/day.NASDAQ_ITCH50
 //   gzip -dc data/day.NASDAQ_ITCH50.gz | build/itch_replay --symbols AAPL -
 //   build/itch_replay --symbols AAPL --tob build/aapl-tob.csv data/slice.NASDAQ_ITCH50
+//   build/itch_replay --symbols QQQ,SPY --threads 2 --snapshot-dir snaps --snapshot-every 1000000 day
+//
+// --threads N parses on this thread and applies books on N workers
+// (cpp/replay/parallel.hpp); 0, the default, does everything on one thread.
+// With --snapshot-dir, every --snapshot-every book events (and at the end) all
+// books are saved at one consistent point in the feed as <dir>/<SYMBOL>.mbs.
 //
 // Exits 1 if any invariant is violated (see cpp/replay/replayer.hpp).
 #include <chrono>
@@ -15,15 +21,25 @@
 #include <string>
 
 #include "itch/reader.hpp"
+#include "replay/parallel.hpp"
 #include "replay/replayer.hpp"
 
 namespace {
 
 int usage(const char* prog) {
     std::fprintf(stderr,
-                 "usage: %s --symbols A,B,... [--max-price DOLLARS] [--max-orders N] [--tob out.csv] <file | ->\n",
+                 "usage: %s --symbols A,B,... [--max-price DOLLARS] [--max-orders N] [--tob out.csv]\n"
+                 "          [--threads N [--snapshot-dir DIR [--snapshot-every EVENTS]]] <file | ->\n",
                  prog);
     return 2;
+}
+
+template <class Handler>
+itch::StreamResult run(const char* path, Handler& h) {
+    if (std::strcmp(path, "-") == 0) return itch::parse_stream(0, h);
+    itch::MappedFile f(path);
+    const itch::ParseResult r = itch::parse(f.bytes(), h);
+    return {r.consumed, r.messages, r.status, r.bad_type, r.bad_length};
 }
 
 }  // namespace
@@ -32,6 +48,9 @@ int main(int argc, char** argv) {
     replay::Config cfg;
     const char* path = nullptr;
     const char* tob_path = nullptr;
+    const char* snapshot_dir = nullptr;
+    unsigned threads = 0;
+    uint64_t snapshot_every = 0;
     for (int i = 1; i < argc; i++) {
         const bool has_value = i + 1 < argc;
         if (std::strcmp(argv[i], "--symbols") == 0 && has_value) {
@@ -44,6 +63,12 @@ int main(int argc, char** argv) {
             cfg.max_orders = std::strtoull(argv[++i], nullptr, 10);
         } else if (std::strcmp(argv[i], "--tob") == 0 && has_value) {
             tob_path = argv[++i];
+        } else if (std::strcmp(argv[i], "--threads") == 0 && has_value) {
+            threads = static_cast<unsigned>(std::strtoul(argv[++i], nullptr, 10));
+        } else if (std::strcmp(argv[i], "--snapshot-dir") == 0 && has_value) {
+            snapshot_dir = argv[++i];
+        } else if (std::strcmp(argv[i], "--snapshot-every") == 0 && has_value) {
+            snapshot_every = std::strtoull(argv[++i], nullptr, 10);
         } else if (path == nullptr && argv[i][0] != '-') {
             path = argv[i];
         } else if (path == nullptr && std::strcmp(argv[i], "-") == 0) {
@@ -53,8 +78,11 @@ int main(int argc, char** argv) {
         }
     }
     if (path == nullptr || cfg.symbols.empty() || cfg.max_price_cents < 1) return usage(argv[0]);
+    if (snapshot_dir != nullptr && threads == 0) {
+        std::fprintf(stderr, "--snapshot-dir needs --threads (snapshots use the parallel pipeline's gate)\n");
+        return 2;
+    }
 
-    replay::Replayer rp(cfg);
     FILE* tob = nullptr;
     if (tob_path != nullptr) {
         tob = std::fopen(tob_path, "w");
@@ -62,25 +90,37 @@ int main(int argc, char** argv) {
             std::perror(tob_path);
             return 1;
         }
-        rp.write_top_of_book(tob);
     }
 
+    // One of the two runs; `rp` points at whichever Replayer holds the books.
+    std::unique_ptr<replay::Replayer> serial;
+    std::unique_ptr<replay::ParallelReplayer> parallel;
     itch::StreamResult res;
+    uint64_t snapshot_failures = 0, final_cut = 0;
     const auto t0 = std::chrono::steady_clock::now();
     try {
-        if (std::strcmp(path, "-") == 0) {
-            res = itch::parse_stream(0, rp);
+        if (threads == 0) {
+            serial = std::make_unique<replay::Replayer>(cfg);
+            if (tob != nullptr) serial->write_top_of_book(tob);
+            res = run(path, *serial);
         } else {
-            itch::MappedFile f(path);
-            const itch::ParseResult r = itch::parse(f.bytes(), rp);
-            res = {r.consumed, r.messages, r.status, r.bad_type, r.bad_length};
+            parallel = std::make_unique<replay::ParallelReplayer>(cfg, threads);
+            if (snapshot_dir != nullptr) parallel->snapshot_every(snapshot_every, snapshot_dir);
+            res = run(path, *parallel);
+            if (snapshot_dir != nullptr && !parallel->snapshot_all(snapshot_dir, &final_cut)) snapshot_failures++;
+            parallel->finish();
+            snapshot_failures += parallel->snapshot_failures();
         }
     } catch (const std::exception& e) {
         std::fprintf(stderr, "%s\n", e.what());
         return 1;
     }
     const double secs = std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count();
-    if (tob != nullptr) std::fclose(tob);
+    const replay::Replayer& rp = serial ? *serial : parallel->replayer();
+    if (tob != nullptr) {
+        if (parallel) rp.flush_buffered_top_of_book(tob);
+        std::fclose(tob);
+    }
 
     uint64_t book_events = 0, violations = 0, found = 0;
     for (const auto& b : rp.books()) {
@@ -89,9 +129,14 @@ int main(int argc, char** argv) {
         book_events += b->counts.events;
         violations += b->violations.total();
     }
-    std::printf("%s: %" PRIu64 " messages in %.1f s (%.1f M msgs/s), %" PRIu64 " book events for %" PRIu64
-                " of %zu symbols\n\n",
-                path, res.messages, secs, double(res.messages) / secs / 1e6, book_events, found, cfg.symbols.size());
+    std::printf("%s: %" PRIu64 " messages in %.2f s (%.1f M msgs/s), %" PRIu64 " book events for %" PRIu64
+                " of %zu symbols, %s\n",
+                path, res.messages, secs, double(res.messages) / secs / 1e6, book_events, found, cfg.symbols.size(),
+                threads == 0 ? "1 thread" : (std::to_string(threads) + " worker threads + parser").c_str());
+    if (snapshot_dir != nullptr)
+        std::printf("snapshots in %s, last at book event %" PRIu64 ", %" PRIu64 " failures\n", snapshot_dir,
+                    final_cut, snapshot_failures);
+    std::printf("\n");
 
     std::printf("%-6s %9s %9s %8s %6s %8s %9s %8s | %6s %6s %6s %7s | %8s %8s | %10s %10s | %s\n", "symbol", "events",
                 "adds", "exec", "execP", "cancel", "delete", "replace", "offgrd", ">cap", "cross", "outExec", "peak",
@@ -122,5 +167,5 @@ int main(int argc, char** argv) {
         std::printf("\nSTOPPED at byte %" PRIu64 ": %s\n", res.bytes, itch::status_str(res.status));
         return 1;
     }
-    return violations == 0 ? 0 : 1;
+    return violations == 0 && snapshot_failures == 0 ? 0 : 1;
 }

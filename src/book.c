@@ -264,6 +264,26 @@ size_t mb_order_count(const mb_book *b) {
     return b->orders.in_use;
 }
 
+int64_t mb_max_price(const mb_book *b) {
+    return b->max_price;
+}
+
+void mb_for_each_order(const mb_book *b, mb_order_fn fn, void *ctx) {
+    for (int s = MB_BUY; s <= MB_SELL; s++) {
+        const level *levels = b->levels[s];
+        for (int64_t p = 1; p <= b->max_price; p++) {
+            if (levels[p].total_qty == 0) {
+                continue;
+            }
+            const list_elem *head = &levels[p].fifo.head;
+            for (const list_elem *e = head->next; e != head; e = e->next) {
+                const order *o = list_entry(e, const order, elem);
+                fn(ctx, o->id, o->side, o->price, o->qty);
+            }
+        }
+    }
+}
+
 const char *mb_status_str(mb_status s) {
     switch (s) {
         case MB_OK: return "OK";

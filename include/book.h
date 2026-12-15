@@ -79,6 +79,17 @@ uint64_t mb_depth(const mb_book *book, mb_side side, int64_t price);
 
 size_t mb_order_count(const mb_book *book);
 
+int64_t mb_max_price(const mb_book *book);
+
+/*
+ * Calls fn once per resting order: bids then asks, each side by ascending
+ * price, and within a price oldest first. Re-adding orders in this order to an
+ * empty book with mb_limit rebuilds the same book, time priority included
+ * (that is how snapshots are loaded). fn must not modify the book.
+ */
+typedef void (*mb_order_fn)(void *ctx, uint64_t id, mb_side side, int64_t price, uint32_t qty);
+void mb_for_each_order(const mb_book *book, mb_order_fn fn, void *ctx);
+
 const char *mb_status_str(mb_status status);
 
 #ifdef __cplusplus
