@@ -51,6 +51,8 @@ make itch-test  # C++ ITCH 5.0 decoder tests (brew install googletest / apt inst
 make itch-replay-test  # rebuild two real NASDAQ books and diff against the Python model
 make replay-test  # multi-threaded replay tests (ring, gate, lock order, snapshots)
 make tsan         # the same under ThreadSanitizer (Linux; macOS sanitizer runtimes crash here)
+make net-test     # order-entry protocol codec and framing tests (net/PROTOCOL.md)
+make net-fuzz     # libFuzzer on the order-entry parser (LLVM clang); net-fuzz-smoke without libFuzzer
 ```
 
 The CLI reads one order per line and writes trades and rejects:

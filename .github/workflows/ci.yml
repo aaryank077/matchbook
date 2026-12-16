@@ -18,12 +18,29 @@ jobs:
           python-version: "3.12"
       - name: Install GoogleTest
         run: |
-          if [ "$RUNNER_OS" = "Linux" ]; then sudo apt-get update && sudo apt-get install -y libgtest-dev
+          if [ "$RUNNER_OS" = "Linux" ]; then sudo apt-get update && sudo apt-get install -y libgtest-dev clang
           else brew install googletest; fi
       - name: Build (-Wall -Wextra -Werror)
         run: make all
       - name: Unit tests (sanitizers)
         run: make test
+      - name: Order-entry protocol tests (sanitizers)
+        run: make net-test
+      - name: Order-entry parser fuzzing, libFuzzer + ASan/UBSan (60 s)
+        if: runner.os == 'Linux'
+        run: make net-fuzz FUZZ_SECONDS=60
+      - name: Order-entry parser fuzzing, generated inputs (60 s)
+        if: runner.os == 'macOS'
+        run: make net-fuzz-smoke FUZZ_SECONDS=60
+      - name: Save fuzz failures
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: fuzz-failures-${{ matrix.os }}
+          path: |
+            build/crash-*
+            net-fuzz-failure-*.bin
+          if-no-files-found: ignore
       - name: ITCH decoder tests (sanitizers)
         run: make itch-test
       - name: Rebuild real NASDAQ books vs. Python reference, 1 and 2 worker threads (sanitizers)

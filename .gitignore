@@ -5,3 +5,4 @@ __pycache__/
 fuzz-failure-*.txt
 .DS_Store
 /data/
+net-fuzz-failure-*.bin

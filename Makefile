@@ -28,7 +28,7 @@ FIXTURE   = tests/data/12302019-TWTR-GILD-to-0951.itch.gz
 GTEST_PREFIX ?= $(shell brew --prefix googletest 2>/dev/null)
 GTEST     = $(if $(GTEST_PREFIX),-I$(GTEST_PREFIX)/include -L$(GTEST_PREFIX)/lib) -lgtest_main -lgtest -pthread
 
-.PHONY: all test fuzz bench analyze itch-test itch-replay-test replay-test tsan clean
+.PHONY: all test fuzz bench analyze itch-test itch-replay-test replay-test tsan net-test net-fuzz-smoke net-fuzz clean
 
 all: build/matchbook build/bench build/itch_stats build/itch_replay
 
@@ -116,6 +116,39 @@ build/replay_test-tsan: cpp/tests/replay_test.cpp $(CPP_HDRS) $(LIB_OBJ_TSAN) | 
 
 tsan: build/replay_test-tsan build/fixture.itch
 	TSAN_OPTIONS=halt_on_error=1 ./build/replay_test-tsan
+
+# ---- net/: order-entry gateway (Project A) --------------------------------
+NET_SRC  = net/proto.c net/reader.c
+NET_HDRS = $(wildcard net/*.h)
+NETSAN   = -Inet -Itests $(CPPFLAGS) $(SAN) -Wpedantic
+FUZZ_SECONDS ?= 60
+# libFuzzer needs LLVM clang (not Apple's): apt install clang, or brew install llvm.
+FUZZ_CC  ?= clang
+FUZZ_SAN ?= fuzzer,address,undefined
+
+build/net_test: net/tests/test_net.c $(NET_SRC) $(NET_HDRS) tests/test.h | build
+	$(CC) $(NETSAN) -o $@ net/tests/test_net.c $(NET_SRC)
+
+net-test: build/net_test
+	./build/net_test
+
+# Portable fuzzing: generated inputs through the same target, under SANITIZERS.
+build/net_fuzz_driver: net/fuzz/driver.c net/fuzz/fuzz_reader.c $(NET_SRC) $(NET_HDRS) | build
+	$(CC) $(NETSAN) -o $@ net/fuzz/driver.c net/fuzz/fuzz_reader.c $(NET_SRC)
+
+net-fuzz-smoke: build/net_fuzz_driver
+	./build/net_fuzz_driver --seconds $(FUZZ_SECONDS)
+
+# Coverage-guided fuzzing with libFuzzer, seeded from the generator.
+build/net_fuzz: net/fuzz/fuzz_reader.c $(NET_SRC) $(NET_HDRS) | build
+	$(FUZZ_CC) -Inet $(CPPFLAGS) -std=c11 -O1 -g -Wall -Wextra -Werror -fsanitize=$(FUZZ_SAN) \
+		-fno-sanitize-recover=all -fno-omit-frame-pointer -o $@ net/fuzz/fuzz_reader.c $(NET_SRC)
+
+build/net-corpus: build/net_fuzz_driver
+	./build/net_fuzz_driver --seed 1 --write-corpus $@ 256
+
+net-fuzz: build/net_fuzz build/net-corpus
+	./build/net_fuzz -max_total_time=$(FUZZ_SECONDS) -max_len=4096 -artifact_prefix=build/ build/net-corpus
 
 clean:
 	rm -rf build
