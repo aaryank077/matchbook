@@ -10,7 +10,8 @@ Order of decisions, each on the days the spec allows:
   3. Leakage checks (shuffled labels, delayed labels): validation day.
 
 Writes logistic.json (the weights the C++ uses), lightgbm-<SYMBOL>.txt and
-validation.json (every choice and score). Commit these before evaluate.py.
+validation.json (every choice and score), plus neural-net.json if a net was
+tried and beat the trees. Commit these before evaluate.py.
 """
 from __future__ import annotations
 
@@ -19,14 +20,15 @@ import json
 from concurrent.futures import ProcessPoolExecutor
 from pathlib import Path
 
+import lightgbm as lgb
 import numpy as np
 
 import dataset as ds
-from models import Logistic, constant, fit_trees
+from models import Logistic, NeuralNet, constant, fit_trees
 
 HORIZONS = [50, 100, 200]
 MAX_FLAT = 0.70
-PENALTIES = [1e-6, 1e-5, 1e-4, 1e-3, 1e-2, 1e-1]
+PENALTIES = [1e-6, 1e-5, 1e-4, 1e-3, 1e-2, 1e-1, 1, 10]
 DELAY = 10
 SHUFFLES = 10
 MIN_TRADES = 200  # a threshold must trade at least this often on validation
@@ -149,6 +151,16 @@ def train_symbol(data: Path, out: Path, symbol: str, horizon: int) -> dict:
     return {"logistic": full.to_json(), "baseline": baseline.to_json(), "result": result}
 
 
+def train_net(data: Path, out: Path, symbol: str, horizon: int) -> dict:
+    x, y = training_set(data, symbol, horizon)
+    val = ds.label(ds.load_rows(data, ds.VALIDATION_DAY, symbol), horizon)
+    net, epoch = NeuralNet.fit(x, y, val.x, val.y)
+    p = net.predict(val.x)
+    trees = lgb.Booster(model_file=out / f"lightgbm-{symbol}.txt").predict(val.x)
+    return {"net": net.to_json(), "epochs": epoch, "log_loss": ds.log_loss(p, val.y),
+            "vs_lightgbm": ds.improvement(trees, p, val.y, val.block)}
+
+
 def main() -> None:
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--data", type=Path, default=Path("data"))
@@ -168,7 +180,6 @@ def main() -> None:
         print(f"flat share of training rows by horizon: {flat}\nhorizon: {horizon} events", flush=True)
         jobs = {s: pool.submit(train_symbol, args.data, args.out, s, horizon) for s in ds.SYMBOLS}
         done = {s: j.result() for s, j in jobs.items()}
-
     results = {s: d["result"] for s, d in done.items()}
     wins = [
         s for s, r in results.items()
@@ -176,6 +187,20 @@ def main() -> None:
         and r["improvement"]["lightgbm_vs_logistic"]["interval"][0] > 0
     ]
     leaks = [s for s, r in results.items() if r["shuffled_labels_vs_frequencies"]["leak"]]
+    net_path = args.out / "neural-net.json"
+    net_path.unlink(missing_ok=True)
+    if len(wins) >= 3:
+        with ProcessPoolExecutor(args.jobs) as pool:
+            jobs = {s: pool.submit(train_net, args.data, args.out, s, horizon) for s in ds.SYMBOLS}
+            nets = {s: j.result() for s, j in jobs.items()}
+        # It has to beat the trees to be kept. Only stocks where it does are scored on the test days.
+        kept = {s: n.pop("net") for s, n in nets.items()}
+        kept = {s: net for s, net in kept.items() if nets[s]["vs_lightgbm"]["percent"] > 0}
+        for s, n in nets.items():
+            results[s]["neural_net"] = n | {"kept": s in kept}
+        if kept:
+            net_path.write_text(json.dumps(kept) + "\n")
+
     (args.out / "logistic.json").write_text(json.dumps(
         {"horizon": horizon, "models": {s: d["logistic"] for s, d in done.items()},
          "baselines": {s: d["baseline"] for s, d in done.items()}}, indent=1) + "\n")
@@ -194,7 +219,9 @@ def main() -> None:
             print(f"  {name:8} full vs frequencies {e['full_vs_frequencies']['percent']:.3f}%, "
                   f"full vs queue imbalance {e['full_vs_queue_imbalance']['percent']:.3f}%")
         print(f"  trading {r['trading']}")
-    print(f"\nLightGBM clearly better on: {wins or 'none'}; neural net {'worth trying' if len(wins) >= 3 else 'skipped'}")
+        if "neural_net" in r:
+            print(f"  neural net {r['neural_net']}")
+    print(f"\nLightGBM clearly better on: {wins or 'none'}")
     if leaks:
         raise SystemExit(f"LEAK: a model trained on shuffled labels beat class frequencies on {leaks}")
 

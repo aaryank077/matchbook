@@ -18,7 +18,7 @@ import lightgbm as lgb
 import numpy as np
 
 import dataset as ds
-from models import Logistic, constant
+from models import Logistic, NeuralNet, constant
 
 PREDICTION = np.dtype([("event", "<u8"), ("p", "<f8", (3,))])
 MODELS = ["frequencies", "queue_imbalance", "logistic", "lightgbm"]
@@ -30,6 +30,8 @@ def frozen_commit(models: Path) -> str:
         return subprocess.run(["git", "-C", str(models), *args], check=True, capture_output=True, text=True).stdout
 
     files = ["logistic.json", "validation.json", *(f"lightgbm-{s}.txt" for s in ds.SYMBOLS)]
+    if (models / "neural-net.json").exists():
+        files.append("neural-net.json")
     if len(git("ls-files", "--", *files).split()) != len(files):
         raise SystemExit("model files aren't in git; commit them before scoring the test days")
     if git("status", "--porcelain", "--", *files).strip():
@@ -162,6 +164,9 @@ def main() -> None:
     chosen = json.loads((args.models / "validation.json").read_text())
     horizon = frozen["horizon"]
 
+    net_path = args.models / "neural-net.json"
+    nets = json.loads(net_path.read_text()) if net_path.exists() else {}
+
     # Load everything and check the C++ probabilities before touching a label.
     inputs, worst, compared = {}, 0.0, 0
     for day in ds.TEST_DAYS:
@@ -185,13 +190,16 @@ def main() -> None:
             "logistic": Logistic.from_json(frozen["models"][s]).predict(d.x),
             "lightgbm": lgb.Booster(model_file=args.models / f"lightgbm-{s}.txt").predict(d.x),
         }
+        if s in nets:
+            p["neural_net"] = NeuralNet.from_json(nets[s]).predict(d.x)
         days[day][s] = {
             "rows": len(d.y),
             "class_shares": (np.bincount(d.y, minlength=3) / len(d.y)).tolist(),
-            "models": {k: score(p[k], d) for k in MODELS},
+            "models": {k: score(v, d) for k, v in p.items()},
             "queue_imbalance_vs_frequencies": ds.improvement(p["frequencies"], p["queue_imbalance"], d.y, d.block),
             "logistic_vs_queue_imbalance": ds.improvement(p["queue_imbalance"], p["logistic"], d.y, d.block),
             "lightgbm_vs_logistic": ds.improvement(p["logistic"], p["lightgbm"], d.y, d.block),
+            **({"neural_net_vs_lightgbm": ds.improvement(p["lightgbm"], p["neural_net"], d.y, d.block)} if s in nets else {}),
             "profit": profit(d, p["logistic"], c["trading"]["threshold"], horizon),
             "calibration": calibration(p["logistic"], d.y),
         }

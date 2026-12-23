@@ -1,0 +1,522 @@
+{
+ "horizon": 50,
+ "flat_share": {
+  "AAPL": {
+   "50": 0.2185,
+   "100": 0.1421,
+   "200": 0.0954
+  },
+  "MSFT": {
+   "50": 0.4264,
+   "100": 0.2911,
+   "200": 0.2142
+  },
+  "AMD": {
+   "50": 0.7155,
+   "100": 0.5686,
+   "200": 0.4039
+  },
+  "QQQ": {
+   "50": 0.4336,
+   "100": 0.3135,
+   "200": 0.2387
+  },
+  "pooled": {
+   "50": 0.437,
+   "100": 0.318,
+   "200": 0.2326
+  }
+ },
+ "lightgbm_clearly_better_on": [
+  "AAPL",
+  "MSFT",
+  "AMD",
+  "QQQ"
+ ],
+ "symbols": {
+  "AAPL": {
+   "training_rows": 644119,
+   "validation_rows": 59745,
+   "class_frequencies": [
+    0.3877295965497059,
+    0.21854346789956514,
+    0.39372693555072896
+   ],
+   "penalty": 0.01,
+   "penalty_grid": {
+    "1e-06": 1.0076330012575105,
+    "1e-05": 1.00763261638892,
+    "0.0001": 1.0076287961733417,
+    "0.001": 1.0075936369738454,
+    "0.01": 1.007423990756428,
+    "0.1": 1.0083929703534598,
+    "1": 1.017740132125183,
+    "10": 1.0312266601456226
+   },
+   "trees": 223,
+   "log_loss": {
+    "frequencies": 1.0349676031949229,
+    "queue_imbalance": 1.0318039888028143,
+    "logistic": 1.007423990756428,
+    "lightgbm": 0.9973448689184478
+   },
+   "improvement": {
+    "queue_imbalance_vs_frequencies": {
+     "percent": 0.3056727942345794,
+     "interval": [
+      0.04118308121932812,
+      0.5867792173155482
+     ]
+    },
+    "logistic_vs_queue_imbalance": {
+     "percent": 2.362851695763857,
+     "interval": [
+      1.6535604575681158,
+      3.11905039548513
+     ]
+    },
+    "lightgbm_vs_logistic": {
+     "percent": 1.0004845954097452,
+     "interval": [
+      0.534633771822905,
+      1.5736613009389289
+     ]
+    }
+   },
+   "trading": {
+    "threshold": 0.25895384205318667,
+    "quantile": 0.9,
+    "trades": 3058,
+    "after_fees_cents": -2.8674950948332243
+   },
+   "shuffled_labels_vs_frequencies": {
+    "percent": -0.004864238846969959,
+    "standard_error": 0.008835103417905494,
+    "leak": false
+   },
+   "delay_check": {
+    "normal": {
+     "queue_imbalance_vs_frequencies": {
+      "percent": 0.3056727942345794,
+      "interval": [
+       0.04118308121932812,
+       0.5867792173155482
+      ]
+     },
+     "full_vs_frequencies": {
+      "percent": 2.6613018951963663,
+      "interval": [
+       2.0472686585362414,
+       3.3069789786322645
+      ]
+     },
+     "full_vs_queue_imbalance": {
+      "percent": 2.362851695763857,
+      "interval": [
+       1.6535604575681158,
+       3.11905039548513
+      ]
+     }
+    },
+    "delayed": {
+     "queue_imbalance_vs_frequencies": {
+      "percent": 0.06326874205058175,
+      "interval": [
+       0.00995130706698294,
+       0.12225600043856256
+      ]
+     },
+     "full_vs_frequencies": {
+      "percent": 1.9109897098638307,
+      "interval": [
+       1.23525151060987,
+       2.6451327744013704
+      ]
+     },
+     "full_vs_queue_imbalance": {
+      "percent": 1.8488907377248953,
+      "interval": [
+       1.1734866551678753,
+       2.5969351860066716
+      ]
+     }
+    }
+   },
+   "neural_net": {
+    "epochs": 9,
+    "log_loss": 1.0011678247022546,
+    "vs_lightgbm": {
+     "percent": -0.3833133255052079,
+     "interval": [
+      -0.4893809435535229,
+      -0.2580467964910776
+     ]
+    },
+    "kept": false
+   }
+  },
+  "MSFT": {
+   "training_rows": 678452,
+   "validation_rows": 101871,
+   "class_frequencies": [
+    0.28661570752241866,
+    0.4263750420073933,
+    0.287009250470188
+   ],
+   "penalty": 0.1,
+   "penalty_grid": {
+    "1e-06": 1.0677163871323876,
+    "1e-05": 1.0677105717612385,
+    "0.0001": 1.0676530440530252,
+    "0.001": 1.067142485988948,
+    "0.01": 1.0646864535202036,
+    "0.1": 1.0566692836353808,
+    "1": 1.0681329589707889,
+    "10": 1.1055091330105065
+   },
+   "trees": 55,
+   "log_loss": {
+    "frequencies": 1.1153412360550592,
+    "queue_imbalance": 1.0938135167939005,
+    "logistic": 1.0566692836353808,
+    "lightgbm": 1.039777670599789
+   },
+   "improvement": {
+    "queue_imbalance_vs_frequencies": {
+     "percent": 1.9301464489291043,
+     "interval": [
+      0.7660842676131391,
+      3.082660537653597
+     ]
+    },
+    "logistic_vs_queue_imbalance": {
+     "percent": 3.395846969179339,
+     "interval": [
+      2.4063384692972063,
+      4.429708557381786
+     ]
+    },
+    "lightgbm_vs_logistic": {
+     "percent": 1.598571407079974,
+     "interval": [
+      1.1987607251763746,
+      1.9935038069154056
+     ]
+    }
+   },
+   "trading": {
+    "threshold": 0.1907432581525659,
+    "quantile": 0.5,
+    "trades": 15745,
+    "after_fees_cents": -1.7554779295014296
+   },
+   "shuffled_labels_vs_frequencies": {
+    "percent": -0.013378300530553222,
+    "standard_error": 0.00826069713662374,
+    "leak": false
+   },
+   "delay_check": {
+    "normal": {
+     "queue_imbalance_vs_frequencies": {
+      "percent": 1.9301464489291043,
+      "interval": [
+       0.7660842676131391,
+       3.082660537653597
+      ]
+     },
+     "full_vs_frequencies": {
+      "percent": 5.2604485984217515,
+      "interval": [
+       4.56729231323221,
+       6.067061915098303
+      ]
+     },
+     "full_vs_queue_imbalance": {
+      "percent": 3.395846969179339,
+      "interval": [
+       2.4063384692972063,
+       4.429708557381786
+      ]
+     }
+    },
+    "delayed": {
+     "queue_imbalance_vs_frequencies": {
+      "percent": 0.03189431925507691,
+      "interval": [
+       -0.47206089199869405,
+       0.5369688260119373
+      ]
+     },
+     "full_vs_frequencies": {
+      "percent": 2.0410889633904805,
+      "interval": [
+       1.1574340449609501,
+       3.0889819161027097
+      ]
+     },
+     "full_vs_queue_imbalance": {
+      "percent": 2.0098356675397167,
+      "interval": [
+       0.8075958548243389,
+       3.4220235506492167
+      ]
+     }
+    }
+   },
+   "neural_net": {
+    "epochs": 9,
+    "log_loss": 1.0478026671552678,
+    "vs_lightgbm": {
+     "percent": -0.7717992780946981,
+     "interval": [
+      -1.1921549682425758,
+      -0.37113327219949965
+     ]
+    },
+    "kept": false
+   }
+  },
+  "AMD": {
+   "training_rows": 545945,
+   "validation_rows": 147517,
+   "class_frequencies": [
+    0.14161316616142652,
+    0.7155006456694356,
+    0.14288618816913792
+   ],
+   "penalty": 0.1,
+   "penalty_grid": {
+    "1e-06": 0.868898780657319,
+    "1e-05": 0.868884333340451,
+    "0.0001": 0.8687580124387386,
+    "0.001": 0.8683560914701917,
+    "0.01": 0.8684509706410285,
+    "0.1": 0.8434726019772598,
+    "1": 0.9011973818938961,
+    "10": 0.9813858941270772
+   },
+   "trees": 55,
+   "log_loss": {
+    "frequencies": 0.9971924797252127,
+    "queue_imbalance": 0.9564705463949875,
+    "logistic": 0.8434726019772598,
+    "lightgbm": 0.7958923746239229
+   },
+   "improvement": {
+    "queue_imbalance_vs_frequencies": {
+     "percent": 4.083658286457059,
+     "interval": [
+      1.8161898216883499,
+      7.140857868787511
+     ]
+    },
+    "logistic_vs_queue_imbalance": {
+     "percent": 11.814053746205344,
+     "interval": [
+      9.841856750835282,
+      13.377001729672333
+     ]
+    },
+    "lightgbm_vs_logistic": {
+     "percent": 5.640992634710329,
+     "interval": [
+      4.817261178565618,
+      6.373093309863115
+     ]
+    }
+   },
+   "trading": {
+    "threshold": 0.1491673217262953,
+    "quantile": 0.5,
+    "trades": 20832,
+    "after_fees_cents": -1.5465245775729646
+   },
+   "shuffled_labels_vs_frequencies": {
+    "percent": 0.0291738837063793,
+    "standard_error": 0.029243702366543393,
+    "leak": false
+   },
+   "delay_check": {
+    "normal": {
+     "queue_imbalance_vs_frequencies": {
+      "percent": 4.083658286457059,
+      "interval": [
+       1.8161898216883499,
+       7.140857868787511
+      ]
+     },
+     "full_vs_frequencies": {
+      "percent": 15.415266447888998,
+      "interval": [
+       14.19575327571604,
+       16.820403764774657
+      ]
+     },
+     "full_vs_queue_imbalance": {
+      "percent": 11.814053746205344,
+      "interval": [
+       9.841856750835282,
+       13.377001729672333
+      ]
+     }
+    },
+    "delayed": {
+     "queue_imbalance_vs_frequencies": {
+      "percent": 2.1653930092360607,
+      "interval": [
+       -0.012356818207731598,
+       5.12030391030252
+      ]
+     },
+     "full_vs_frequencies": {
+      "percent": 7.894653267795659,
+      "interval": [
+       7.255385390178972,
+       8.650534073182014
+      ]
+     },
+     "full_vs_queue_imbalance": {
+      "percent": 5.8560671267381625,
+      "interval": [
+       3.361935157874496,
+       7.643925178428123
+      ]
+     }
+    }
+   },
+   "neural_net": {
+    "epochs": 40,
+    "log_loss": 0.829252527320467,
+    "vs_lightgbm": {
+     "percent": -4.191540685674666,
+     "interval": [
+      -5.146147465464583,
+      -3.0868862529761834
+     ]
+    },
+    "kept": false
+   }
+  },
+  "QQQ": {
+   "training_rows": 1189159,
+   "validation_rows": 162190,
+   "class_frequencies": [
+    0.2841579637373976,
+    0.4336224171872727,
+    0.2822196190753297
+   ],
+   "penalty": 0.01,
+   "penalty_grid": {
+    "1e-06": 0.996039621492363,
+    "1e-05": 0.9960319145229728,
+    "0.0001": 0.9959564250105961,
+    "0.001": 0.9953392390220208,
+    "0.01": 0.9940928064298796,
+    "0.1": 0.995663470546537,
+    "1": 1.0273671765092056,
+    "10": 1.0744240322046497
+   },
+   "trees": 323,
+   "log_loss": {
+    "frequencies": 1.0855859149221239,
+    "queue_imbalance": 1.039165429011521,
+    "logistic": 0.9940928064298796,
+    "lightgbm": 0.9732876199393221
+   },
+   "improvement": {
+    "queue_imbalance_vs_frequencies": {
+     "percent": 4.276076658007566,
+     "interval": [
+      2.5698091840015698,
+      6.200516371902379
+     ]
+    },
+    "logistic_vs_queue_imbalance": {
+     "percent": 4.337386649257136,
+     "interval": [
+      3.4768595439570866,
+      5.165482186680384
+     ]
+    },
+    "lightgbm_vs_logistic": {
+     "percent": 2.0928817064149063,
+     "interval": [
+      1.4638183593917329,
+      2.8652289425732818
+     ]
+    }
+   },
+   "trading": {
+    "threshold": 0.3740833297724888,
+    "quantile": 0.75,
+    "trades": 18042,
+    "after_fees_cents": -1.5492295754350958
+   },
+   "shuffled_labels_vs_frequencies": {
+    "percent": -0.018293316030608686,
+    "standard_error": 0.01296781253521192,
+    "leak": false
+   },
+   "delay_check": {
+    "normal": {
+     "queue_imbalance_vs_frequencies": {
+      "percent": 4.276076658007566,
+      "interval": [
+       2.5698091840015698,
+       6.200516371902379
+      ]
+     },
+     "full_vs_frequencies": {
+      "percent": 8.427993329188288,
+      "interval": [
+       6.27005664136428,
+       10.81392292105854
+      ]
+     },
+     "full_vs_queue_imbalance": {
+      "percent": 4.337386649257136,
+      "interval": [
+       3.4768595439570866,
+       5.165482186680384
+      ]
+     }
+    },
+    "delayed": {
+     "queue_imbalance_vs_frequencies": {
+      "percent": 0.9424090094829918,
+      "interval": [
+       0.24893938761350987,
+       1.723448635460466
+      ]
+     },
+     "full_vs_frequencies": {
+      "percent": 2.3992829983106367,
+      "interval": [
+       1.7451063059997518,
+       3.0374343296791895
+      ]
+     },
+     "full_vs_queue_imbalance": {
+      "percent": 1.4707343215797697,
+      "interval": [
+       0.7183301833333137,
+       2.311856022107716
+      ]
+     }
+    }
+   },
+   "neural_net": {
+    "epochs": 16,
+    "log_loss": 0.9791111359367458,
+    "vs_lightgbm": {
+     "percent": -0.5983345393612005,
+     "interval": [
+      -0.9544363483952767,
+      -0.26527401661239397
+     ]
+    },
+    "kept": false
+   }
+  }
+ }
+}
