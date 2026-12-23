@@ -250,9 +250,9 @@ Will a stock's mid-price be higher, lower or unchanged 50 book events from now? 
 rebuilt books into 13 features, trains one small model per stock (AAPL, MSFT, AMD, QQQ), and runs
 that model inside the replay.
 
-**Status:** the features, training and evaluation code, and C++ prediction are built and tested.
-**No model has been trained on real data yet**, so there are no prediction, profit or full-day
-latency results. `cpp/features/model_weights.hpp` is an empty placeholder until then.
+**Result:** the full logistic regression beats the queue-imbalance baseline on log loss for all four
+stocks on both held-out days, by 2.1% to 12.3%. Trading on it loses money on every stock and day once the
+spread is paid. It adds about 190 ns per book event at the median, which misses the 100 ns target.
 
 ```
 ITCH ─► Replayer::apply ─► features.hpp ─┬─► itch_features: rows on disk ─► analysis/: label, train, evaluate
@@ -299,6 +299,73 @@ python3 analysis/evaluate.py
 
 `evaluate.py` refuses to run if the model files aren't committed, if the C++ and Python
 probabilities differ by more than 0.00001 on any test row, or if the test days were already scored.
+
+### Results on the test days
+
+Trained on 3.06M rows from five days in 2019 (Jan 30, Mar 27, Jul 30, Aug 30, Oct 18), tuned on
+Oct 30, and scored once on Dec 30, 2019 and Jan 30, 2020. The models were committed (`f38be3f`)
+before the test days were processed. All eight days decode cleanly with zero violations. Intervals
+resample 15-minute blocks. Full numbers are in `models/validation.json` and `models/test.json`.
+
+**Log loss** (lower is better; always guessing one third each scores 1.0986):
+
+| Day | Stock | Rows | Class freq. | Queue imb. | Logistic | LightGBM | Logistic vs. queue imb. (95% interval) | Macro F1, queue imb. → logistic |
+|---|---|---|---|---|---|---|---|---|
+| 2019-12-30 | AAPL | 124,663 | 1.0278 | 1.0186 | 0.9896 | 0.9765 | +2.84% [+2.38, +3.28] | 0.340 → 0.370 |
+| 2019-12-30 | MSFT | 101,622 | 1.0741 | 1.0252 | 0.9718 | 0.9527 | +5.21% [+4.57, +5.93] | 0.413 → 0.478 |
+| 2019-12-30 | AMD | 134,003 | 0.7835 | 0.6981 | 0.6124 | 0.5644 | +12.28% [+10.75, +14.10] | 0.280 → 0.481 |
+| 2019-12-30 | QQQ | 187,909 | 1.0613 | 0.9901 | 0.9379 | 0.9206 | +5.28% [+4.42, +6.46] | 0.437 → 0.501 |
+| 2020-01-30 | AAPL | 169,905 | 1.0203 | 1.0176 | 0.9961 | 0.9887 | +2.12% [+1.41, +2.81] | 0.334 → 0.340 |
+| 2020-01-30 | MSFT | 150,159 | 1.1516 | 1.1812 | 1.1248 | 1.0818 | +4.78% [+3.94, +5.58] | 0.325 → 0.402 |
+| 2020-01-30 | AMD | 208,659 | 0.9571 | 0.8984 | 0.8021 | 0.7674 | +10.72% [+9.90, +11.59] | 0.254 → 0.451 |
+| 2020-01-30 | QQQ | 371,471 | 1.1070 | 1.0910 | 1.0531 | 1.0406 | +3.47% [+3.14, +3.85] | 0.376 → 0.438 |
+
+- **LightGBM does better still,** by 0.8% to 7.8% over logistic regression, but it isn't in the C++.
+  A small neural net was tried because of that gap. It lost to LightGBM on all four stocks on the validation
+  day, so it was dropped before the test.
+- **MSFT on Jan 30, 2020 is a failure in absolute terms.** The logistic model beats both baselines there,
+  but at 1.125 it is worse than guessing one third each. Only 25% of rows were flat that day, against
+  43% in training, and queue imbalance alone does worse than class frequencies.
+- Some of the edge is a move already under way. When the label starts 10 events later (validation day),
+  the improvement over class frequencies falls from 2.7% to 1.9% for AAPL, 5.3% to 2.0% for MSFT,
+  15.4% to 7.9% for AMD and 8.4% to 2.4% for QQQ.
+- Models trained on shuffled labels do no better than class frequencies (10 shuffles per stock).
+
+![Calibration on the test days](docs/calibration.png)
+
+**Profit check** (cents per share per trade; logistic model, threshold set on validation):
+
+| Day | Stock | Trades | Before costs | After spread | After spread and fees (95% interval) |
+|---|---|---|---|---|---|
+| 2019-12-30 | AAPL | 4,976 | +0.83¢ | -1.78¢ | -2.38¢ [-2.50, -2.24] |
+| 2019-12-30 | MSFT | 15,988 | +0.28¢ | -0.98¢ | -1.58¢ [-1.65, -1.50] |
+| 2019-12-30 | AMD | 13,588 | +0.30¢ | -0.83¢ | -1.43¢ [-1.44, -1.41] |
+| 2019-12-30 | QQQ | 22,631 | +0.36¢ | -0.80¢ | -1.40¢ [-1.44, -1.35] |
+| 2020-01-30 | AAPL | 9,951 | +0.68¢ | -3.56¢ | -4.16¢ [-4.65, -3.77] |
+| 2020-01-30 | MSFT | 25,808 | +0.23¢ | -1.56¢ | -2.16¢ [-2.28, -2.05] |
+| 2020-01-30 | AMD | 29,072 | +0.25¢ | -0.90¢ | -1.50¢ [-1.52, -1.48] |
+| 2020-01-30 | QQQ | 44,591 | +0.29¢ | -0.96¢ | -1.56¢ [-1.60, -1.52] |
+
+The direction is right on average, but the 0.2 to 0.8 cent move it captures is smaller than the
+spread. No threshold tried was profitable on the validation day either. This is NASDAQ's book alone,
+not the best price across all exchanges, so it is approximate.
+
+**Prediction in C++** (Intel Xeon 2.1 GHz cloud VM, predicting on every event, 9:45 to 15:45):
+
+| Check | Target | Dec 30, 2019 | Jan 30, 2020 |
+|---|---|---|---|
+| Largest probability difference from Python | 0.00001 | 4.4e-16 over 1,448,431 rows, both days | |
+| Added time per event, median | 100 ns | **189 ns (missed)** | **195 ns (missed)** |
+| Added time per event, p99 | 1 µs | 426 ns | 499 ns |
+| Violations with prediction on | 0 | 0 | 0 |
+| Top of book, prediction on vs. off | identical | identical (3,064,101 lines) | identical (5,712,886 lines) |
+
+At the median, the feature update takes about 50 ns and computing the features plus the prediction
+about 140 ns. The timer's own cost is about 23 ns per reading and is included: once in each step, twice in the
+total. Taking it out leaves roughly 145 ns, still over the target.
+
+**Limits.** Two test days can't show the signal is stable. The test days are now used up: any change
+to the models needs new ones.
 
 **Choices the spec left open, fixed before seeing any data:**
 
