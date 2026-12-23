@@ -28,6 +28,10 @@ jobs:
         run: make itch-test
       - name: Rebuild real NASDAQ books vs. Python reference, 1 and 2 worker threads (sanitizers)
         run: make itch-replay-test
+      - name: Features and predictions vs. Python reference, leakage check (sanitizers)
+        run: make features-test
+      - name: Label and profit arithmetic
+        run: python3 -m pip install numpy && make analysis-test
       - name: Multi-threaded replay tests (sanitizers)
         run: make replay-test
       - name: Multi-threaded replay tests under ThreadSanitizer

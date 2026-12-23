@@ -49,6 +49,8 @@ make bench      # throughput and latency percentiles
 make analyze    # pandas latency report + chart (pip install -r analysis/requirements.txt)
 make itch-test  # C++ ITCH 5.0 decoder tests (brew install googletest / apt install libgtest-dev)
 make itch-replay-test  # rebuild two real NASDAQ books and diff against the Python model
+make features-test  # price-prediction features and model vs. the Python reference, leakage check
+make analysis-test  # labels and profit arithmetic (needs numpy)
 make replay-test  # multi-threaded replay tests (ring, gate, lock order, snapshots)
 make tsan         # the same under ThreadSanitizer (Linux; macOS sanitizer runtimes crash here)
 ```
@@ -241,6 +243,71 @@ identical to the single-threaded one (and so to the Python model). `make replay-
   equal the single-threaded book after exactly that many events.
 
 TSan passes 8 of 8 runs. If the drain stops waiting for in-flight events, TSan reports a data race.
+
+## Predicting the next price move
+
+Will a stock's mid-price be higher, lower or unchanged 50 book events from now? This part turns the
+rebuilt books into 13 features, trains one small model per stock (AAPL, MSFT, AMD, QQQ), and runs
+that model inside the replay.
+
+**Status:** the features, training and evaluation code, and C++ prediction are built and tested.
+**No model has been trained on real data yet**, so there are no prediction, profit or full-day
+latency results. `cpp/features/model_weights.hpp` is an empty placeholder until then.
+
+```
+ITCH ─► Replayer::apply ─► features.hpp ─┬─► itch_features: rows on disk ─► analysis/: label, train, evaluate
+                                         └─► model.hpp ◄── model_weights.hpp ◄────────┘
+                                                 └─► P(down), P(flat), P(up)
+```
+
+- **One feature module.** `cpp/features/features.hpp` feeds both the row writer (`itch_features`)
+  and live prediction (`itch_replay --predict`). Rolling sums are integers in a ring of the last 256
+  events, so they can't drift. The conventions for empty sides and window edges are at the top of that file.
+- **Hook.** The replayer calls one observer per book after each event. It already looked up every
+  resting order before reducing it, which is where each trade's direction comes from. Prediction
+  also works with `--threads N`.
+
+`make features-test` runs in CI on the TWTR/GILD fixture under sanitizers:
+
+| Check | Result |
+|---|---|
+| 13 features vs. `tools/features_reference.py` (whole history in lists, every window summed from scratch) | 4,855 rows, 0 mismatches |
+| Cut the file at 6 points: rows must be an exact prefix of the full run's | 26,192 rows, 0 differences |
+| C++ vs. Python probabilities (arbitrary weights) | largest difference below 1e-14 |
+| Top of book with prediction on (1 and 2 threads) vs. off | identical |
+
+Four planted bugs (a window off by one, trade direction flipped, one tie dropped from order flow,
+six levels instead of five) each make the feature comparison fail.
+
+**Running it** (about 35 GB of downloads, one file on disk at a time):
+
+```bash
+pip install -r analysis/requirements.txt
+tools/process_day.sh 2019-10-18 S101819-v50.txt.gz   # first: its name format differs
+tools/process_day.sh 2019-01-30 01302019.NASDAQ_ITCH50.gz
+tools/process_day.sh 2019-03-27 03272019.NASDAQ_ITCH50.gz
+tools/process_day.sh 2019-07-30 07302019.NASDAQ_ITCH50.gz
+tools/process_day.sh 2019-08-30 08302019.NASDAQ_ITCH50.gz
+tools/process_day.sh 2019-10-30 10302019.NASDAQ_ITCH50.gz
+python3 analysis/train.py
+python3 analysis/export_weights.py models/logistic.json cpp/features/model_weights.hpp
+git add models cpp/features/model_weights.hpp && git commit -m "Freeze the models"
+tools/process_day.sh 2019-12-30 12302019.NASDAQ_ITCH50.gz --predict
+tools/process_day.sh 2020-01-30 01302020.NASDAQ_ITCH50.gz --predict
+python3 analysis/evaluate.py
+```
+
+`evaluate.py` refuses to run if the model files aren't committed, if the C++ and Python
+probabilities differ by more than 0.00001 on any test row, or if the test days were already scored.
+
+**Choices the spec left open, fixed before seeing any data:**
+
+- The 70%-flat rule for the horizon is applied to the four stocks' training rows pooled, giving one horizon for all.
+- The "full model" in the main claim is the full logistic regression, the one that runs in C++.
+- The $0.003 fee is charged on both the buy and the sell. The profit check holds one position at a time.
+- A prediction is made on every book event, not only on every 10th, so the latency figure is the full cost.
+- Trees "clearly" beat logistic regression if validation log loss is at least 1% lower on 3 of 4 stocks,
+  with intervals above 0.
 
 ## Bounded recovery: snapshots and a segmented WAL
 

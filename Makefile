@@ -28,9 +28,9 @@ FIXTURE   = tests/data/12302019-TWTR-GILD-to-0951.itch.gz
 GTEST_PREFIX ?= $(shell brew --prefix googletest 2>/dev/null)
 GTEST     = $(if $(GTEST_PREFIX),-I$(GTEST_PREFIX)/include -L$(GTEST_PREFIX)/lib) -lgtest_main -lgtest -pthread
 
-.PHONY: all test fuzz bench analyze itch-test itch-replay-test replay-test tsan clean
+.PHONY: all test fuzz bench analyze itch-test itch-replay-test replay-test features-test analysis-test tsan clean
 
-all: build/matchbook build/bench build/itch_stats build/itch_replay
+all: build/matchbook build/bench build/itch_stats build/itch_replay build/itch_features
 
 build:
 	mkdir -p build
@@ -92,6 +92,45 @@ itch-replay-test: build/itch_replay-san build/fixture.itch
 	python3 tools/itch_book_reference.py --symbols TWTR,GILD build/fixture.itch --compare build/fixture-tob.csv
 	./build/itch_replay-san --symbols TWTR,GILD --max-orders 65536 --threads 2 --tob build/fixture-tob-2.csv build/fixture.itch
 	cmp build/fixture-tob.csv build/fixture-tob-2.csv
+
+build/itch_features: cpp/tools/itch_features.cpp $(CPP_HDRS) $(LIB_OBJ) | build
+	$(CXX) $(CXXINC) $(CXXFLAGS) -o $@ cpp/tools/itch_features.cpp $(LIB_OBJ)
+
+build/itch_features-san: cpp/tools/itch_features.cpp $(CPP_HDRS) $(LIB_OBJ_SAN) | build
+	$(CXX) $(CXXINC) $(CXXSAN) -o $@ cpp/tools/itch_features.cpp $(LIB_OBJ_SAN)
+
+# itch_replay with arbitrary fixed weights for the fixture's two stocks.
+build/fixture_weights.hpp: tests/data/fixture_model.json analysis/export_weights.py | build
+	python3 analysis/export_weights.py tests/data/fixture_model.json $@
+
+build/itch_replay-fixture-san: cpp/tools/itch_replay.cpp build/fixture_weights.hpp $(CPP_HDRS) $(LIB_OBJ_SAN) | build
+	$(CXX) $(CXXINC) -I. -DMB_WEIGHTS_HEADER='"build/fixture_weights.hpp"' $(CXXSAN) -o $@ cpp/tools/itch_replay.cpp $(LIB_OBJ_SAN)
+
+build/features_test: cpp/tests/features_test.cpp $(CPP_HDRS) $(LIB_OBJ_SAN) | build
+	$(CXX) $(CXXINC) $(CXXSAN) -o $@ cpp/tests/features_test.cpp $(LIB_OBJ_SAN) $(GTEST)
+
+# Unit tests, then on the fixture: every C++ feature row and probability
+# against the Python reference, the cut-the-file leakage check, and identical
+# top-of-book files with prediction on (1 and 2 threads) and off. The fixture
+# ends at 9:51, so this starts at 9:30 rather than 9:45.
+FEATURES_FIXTURE = --symbols TWTR,GILD --from 09:30
+features-test: build/features_test build/itch_features-san build/itch_replay-fixture-san build/fixture.itch
+	./build/features_test
+	mkdir -p build/rows build/pred build/pred-2
+	./build/itch_features-san $(FEATURES_FIXTURE) --out build/rows build/fixture.itch
+	./build/itch_replay-fixture-san $(FEATURES_FIXTURE) --predict --predictions build/pred --latency --tob build/tob-on.csv build/fixture.itch
+	./build/itch_replay-fixture-san $(FEATURES_FIXTURE) --predict --predictions build/pred-2 --threads 2 --tob build/tob-on-2.csv build/fixture.itch
+	./build/itch_replay-fixture-san --symbols TWTR,GILD --tob build/tob-off.csv build/fixture.itch
+	cmp build/tob-on.csv build/tob-off.csv
+	cmp build/tob-on-2.csv build/tob-off.csv
+	cmp build/pred/TWTR.pred build/pred-2/TWTR.pred
+	cmp build/pred/GILD.pred build/pred-2/GILD.pred
+	python3 tools/features_reference.py $(FEATURES_FIXTURE) build/fixture.itch --compare build/rows \
+		--cut-check build/itch_features-san --model tests/data/fixture_model.json --predictions build/pred
+
+# Labels, profit arithmetic and bootstrap (needs numpy).
+analysis-test:
+	python3 analysis/test_dataset.py
 
 build/itch_stats: cpp/tools/itch_stats.cpp $(CPP_HDRS) | build
 	$(CXX) $(CXXINC) $(CXXFLAGS) -o $@ cpp/tools/itch_stats.cpp

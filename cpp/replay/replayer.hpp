@@ -31,6 +31,7 @@
 
 #include <cstdint>
 #include <cstdio>
+#include <functional>
 #include <memory>
 #include <mutex>
 #include <stdexcept>
@@ -78,6 +79,17 @@ struct TopOfBook {
 
 class Replayer {
 public:
+    struct Book;
+
+    // Called after each event has been applied to its book, on the thread that
+    // applied it (cpp/features uses this). One observer per book, so an
+    // observer needs no locking even in the parallel pipeline.
+    struct Observer {
+        virtual ~Observer() = default;
+        virtual void on_book_event(const Book& book, const itch::Event& e) = 0;
+    };
+    using ObserverFactory = std::function<std::unique_ptr<Observer>(const std::string& symbol)>;
+
     struct TobRow {
         uint64_t seq, timestamp;
         TopOfBook top;
@@ -96,6 +108,10 @@ public:
         Counts counts;
         Violations violations;
         TopOfBook last_top;
+        // Shares the current event executed: positive if buyer-initiated (it hit
+        // a resting sell), negative if seller-initiated, 0 if it wasn't an execution.
+        int64_t signed_trade = 0;
+        std::unique_ptr<Observer> observer;
         struct Outside {
             mb_side side;
             uint32_t price;  // ITCH units (4 decimals), since it may not fit the book
@@ -115,6 +131,9 @@ public:
     // Writes "timestamp,symbol,bid,bid_qty,ask,ask_qty" whenever a tracked
     // book's top changes; tools/itch_book_reference.py writes the same format.
     void write_top_of_book(FILE* f) { tob_ = f; }
+
+    // Must be set before parsing; the factory may return null for "don't observe".
+    void observe(ObserverFactory f) { make_observer_ = std::move(f); }
 
     // Buffer top-of-book rows per book instead of writing them (for workers).
     void buffer_top_of_book(bool on) { buffer_tob_ = on; }
@@ -149,6 +168,7 @@ public:
         b->locate = d.locate;
         b->book = mb_book_create(cfg_.max_price_cents, cfg_.max_orders, &Replayer::on_trade, b.get());
         if (b->book == nullptr) throw std::runtime_error("mb_book_create failed for " + sym);
+        if (make_observer_) b->observer = make_observer_(sym);
         by_locate_[d.locate] = std::move(b);
     }
 
@@ -164,6 +184,7 @@ public:
     void apply(Book& book, const itch::Event& e, uint64_t seq) {
         Book* b = &book;
         b->counts.events++;
+        b->signed_trade = 0;
         switch (e.type) {
             case itch::EventType::Add:
                 b->counts.adds++;
@@ -204,6 +225,7 @@ public:
         const uint64_t resting = mb_order_count(b->book) + b->outside.size();
         if (resting > b->counts.peak_resting) b->counts.peak_resting = resting;
         if (tob_ != nullptr || buffer_tob_) emit_top(*b, e.timestamp, seq);
+        if (b->observer) b->observer->on_book_event(*b, e);
     }
 
     static TopOfBook top(const mb_book* book) {
@@ -256,6 +278,7 @@ private:
             }
             if (check_best && price != (side == MB_BUY ? mb_best_bid(b.book) : mb_best_ask(b.book)))
                 b.violations.exec_not_at_best++;
+            if (is_execution) b.signed_trade = side == MB_SELL ? int64_t(qty) : -int64_t(qty);
             mb_reduce(b.book, ref, qty);
             return;
         }
@@ -268,7 +291,10 @@ private:
             b.violations.over_reduce++;
             return;
         }
-        if (is_execution) b.counts.outside_executions++;
+        if (is_execution) {
+            b.counts.outside_executions++;
+            b.signed_trade = it->second.side == MB_SELL ? int64_t(qty) : -int64_t(qty);
+        }
         it->second.qty -= qty;
         if (it->second.qty == 0) b.outside.erase(it);
     }
@@ -294,6 +320,7 @@ private:
     Config cfg_;
     std::vector<std::unique_ptr<Book>> by_locate_;
     FILE* tob_ = nullptr;
+    ObserverFactory make_observer_;
     bool buffer_tob_ = false;
     uint64_t seq_ = 0;
 };

@@ -39,6 +39,7 @@ class Book:
     violations: dict[str, int] = field(default_factory=dict)
     outside: dict[str, int] = field(default_factory=lambda: {"off_grid": 0, "above_cap": 0, "would_cross": 0})
     last_top: tuple[int, int, int, int] = (0, 0, 0, 0)
+    signed_trade: int = 0  # shares the last event executed, + if buyer-initiated
 
     def violation(self, kind: str) -> None:
         self.violations[kind] = self.violations.get(kind, 0) + 1
@@ -130,6 +131,7 @@ def replay(buf, symbols: set[str], max_cents: int):
         ts = int.from_bytes(buf[m + 5 : m + 11], "big")
         (ref,) = u64.unpack_from(buf, m + 11)
         t = chr(kind)
+        book.signed_trade = 0
         if t in "AF":
             side = chr(buf[m + 19])
             (shares,) = u32.unpack_from(buf, m + 20)
@@ -137,6 +139,9 @@ def replay(buf, symbols: set[str], max_cents: int):
             book.add(ref, side, price, shares)
         elif t in "ECX":
             (shares,) = u32.unpack_from(buf, m + 19)
+            resting = book.orders.get(ref)
+            if t != "X" and resting is not None and shares <= resting.qty:
+                book.signed_trade = shares if resting.side == "S" else -shares
             book.reduce(ref, shares, check_best=(t == "E"))
         elif t == "D":
             book.delete(ref)

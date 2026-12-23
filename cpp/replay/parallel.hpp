@@ -43,6 +43,9 @@ public:
         snapshot_dir_ = std::move(dir);
     }
 
+    // Before parsing. Each observer runs on the worker that owns its book.
+    void observe(Replayer::ObserverFactory f) { rp_.observe(std::move(f)); }
+
     // ---- itch handler interface: producer thread only ----
 
     void on_directory(const itch::StockDirectory& d) {
