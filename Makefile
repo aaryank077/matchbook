@@ -28,7 +28,7 @@ FIXTURE   = tests/data/12302019-TWTR-GILD-to-0951.itch.gz
 GTEST_PREFIX ?= $(shell brew --prefix googletest 2>/dev/null)
 GTEST     = $(if $(GTEST_PREFIX),-I$(GTEST_PREFIX)/include -L$(GTEST_PREFIX)/lib) -lgtest_main -lgtest -pthread
 
-.PHONY: all test fuzz bench analyze itch-test itch-replay-test replay-test features-test analysis-test tsan clean
+.PHONY: all test fuzz bench analyze itch-test itch-replay-test replay-test features-test analysis-test tsan serve serve-test clean
 
 all: build/matchbook build/bench build/itch_stats build/itch_replay build/itch_features
 
@@ -155,6 +155,13 @@ build/replay_test-tsan: cpp/tests/replay_test.cpp $(CPP_HDRS) $(LIB_OBJ_TSAN) | 
 
 tsan: build/replay_test-tsan build/fixture.itch
 	TSAN_OPTIONS=halt_on_error=1 ./build/replay_test-tsan
+
+# Web demo on http://localhost:8080 (set PORT to change it).
+serve: build/matchbook
+	python3 web/server.py
+
+serve-test: build/matchbook
+	python3 web/test_server.py
 
 clean:
 	rm -rf build

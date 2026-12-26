@@ -1,0 +1,76 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>matchbook</title>
+<link rel="icon" href="data:,">
+<style>
+:root { color-scheme: light dark; }
+body { font: 16px/1.5 system-ui, sans-serif; max-width: 960px; margin: 2rem auto; padding: 0 1rem; }
+h1 { margin: 0; }
+.cols { display: grid; grid-template-columns: repeat(auto-fit, minmax(280px, 1fr)); gap: 1rem; }
+label, h2 { display: block; font-size: 1rem; font-weight: 600; margin: 0 0 .4rem; }
+textarea, #out { box-sizing: border-box; width: 100%; height: 20rem; margin: 0; padding: .75rem; overflow: auto;
+  font: 14px/1.6 ui-monospace, monospace; border: 1px solid #8888; border-radius: 6px; }
+#out { white-space: pre-wrap; }
+button { font: inherit; padding: .4rem 1.2rem; margin: 1rem .75rem 1rem 0; }
+code { font-family: ui-monospace, monospace; }
+td { padding: .15rem 1rem .15rem 0; vertical-align: top; }
+</style>
+</head>
+<body>
+<h1>matchbook</h1>
+<p>A limit order book matching engine in C. Each run starts with an empty book.
+<a href="https://github.com/aaryank077/matchbook">Source</a></p>
+<div class="cols">
+  <div>
+    <label for="in">Orders</label>
+    <textarea id="in" spellcheck="false">L 1 S 101 5
+L 2 S 100 5
+P
+L 3 B 101 8
+P
+C 1
+P</textarea>
+  </div>
+  <div>
+    <h2>Output</h2>
+    <pre id="out" tabindex="0" aria-label="Output"></pre>
+  </div>
+</div>
+<button id="run">Run</button><span id="status" role="status"></span>
+<table>
+<tr><td><code>L id B|S price qty</code></td><td>Limit order (buy or sell)</td></tr>
+<tr><td><code>M id B|S qty</code></td><td>Market order</td></tr>
+<tr><td><code>C id</code></td><td>Cancel</td></tr>
+<tr><td><code>X id qty</code></td><td>Reduce a resting order, keeping its place in line</td></tr>
+<tr><td><code>P</code></td><td>Print the best bid and ask</td></tr>
+</table>
+<script>
+const $ = id => document.getElementById(id);
+function explain(line) {
+  const f = line.split(" ");
+  if (f[0] === "T") return `${line}    # order ${f[2]} trades ${f[4]} @ ${f[3]} with resting order ${f[1]}`;
+  if (f[0] === "R") return `${line}    # order ${f[1]} rejected`;
+  if (f[0] === "BOOK") return `${line}    # bid ${f[1] === "0" ? "none" : f[2] + " @ " + f[1]}, ask ${f[3] === "0" ? "none" : f[4] + " @ " + f[3]}`;
+  return line;
+}
+$("run").onclick = async () => {
+  $("run").disabled = true;
+  $("status").textContent = "Running…";
+  try {
+    const res = await fetch("/run", { method: "POST", body: $("in").value });
+    const r = await res.json();
+    if (!res.ok) throw new Error(r.error);
+    $("out").textContent = [...r.errors, ...r.output.map(explain)].join("\n") || "(no trades or rejects)";
+    $("status").textContent = `Done in ${r.ms} ms, including process start`;
+  } catch (e) {
+    $("status").textContent = `Failed: ${e.message}`;
+  } finally {
+    $("run").disabled = false;
+  }
+};
+</script>
+</body>
+</html>

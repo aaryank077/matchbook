@@ -41,3 +41,12 @@ jobs:
         run: make fuzz
       - name: Benchmark smoke run
         run: ./build/bench -n 500000
+      - name: Web server
+        run: make serve-test
+      - name: Container image builds and serves
+        if: runner.os == 'Linux'
+        run: |
+          docker build -t matchbook .
+          docker run -d -p 8080:8080 matchbook
+          curl -fsS --retry 10 --retry-delay 1 --retry-all-errors localhost:8080/health
+          curl -fsS --data-binary $'L 1 S 100 5\nL 2 B 100 5\n' localhost:8080/run | grep 'T 1 2 100 5'

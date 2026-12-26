@@ -52,6 +52,8 @@ make itch-replay-test  # rebuild two real NASDAQ books and diff against the Pyth
 make features-test  # price-prediction features and model vs. the Python reference, leakage check
 make analysis-test  # labels and profit arithmetic (needs numpy)
 make replay-test  # multi-threaded replay tests (ring, gate, lock order, snapshots)
+make serve        # web demo on http://localhost:8080
+make serve-test   # web server tests
 make tsan         # the same under ThreadSanitizer (Linux; macOS sanitizer runtimes crash here)
 ```
 
@@ -69,6 +71,19 @@ keeping its place in line, like an exchange feed's execution or partial cancel),
 Add `-j journal.bin` to make the book survive restarts, or `-d wal/` for the segmented, compacting
 journal (`--segment-records`, `--snapshot-every`, `--cache-blocks`). With `-d`, `J <seq>` prints
 journal record number `seq` (`J 5 C 1`), or `J <seq> NONE` if it was compacted away.
+
+## Deployment
+
+`web/server.py` puts a demo page and a JSON endpoint in front of the CLI (`POST /run`, with orders in the
+format above as the body). Each request runs on a new, empty book. Nothing is stored, so the journal options
+aren't available there. A request is limited to 256 KB and 5 seconds. The `Dockerfile` works on either host:
+
+- **Cloud Run**, from the repository root:
+  ```bash
+  gcloud run deploy matchbook --source . --region us-central1 --allow-unauthenticated \
+    --memory 512Mi --concurrency 20 --max-instances 2
+  ```
+- **Render:** New → Blueprint, then pick this repository. It reads `render.yaml`.
 
 ## Correctness
 
